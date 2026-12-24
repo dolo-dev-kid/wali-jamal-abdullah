@@ -1,0 +1,17 @@
+{
+  "description": "Wali Jamal Abdullah \u2014 legacy streaming + booking app. Legendary Legacy.",
+  "engines": {
+    "node": ">=18"
+  },
+  "main": "server.js",
+  "name": "wali-jamal-legacy",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/smoke.test.js"
+  },
+  "version": "1.0.0",
+  "optionalDependencies": {
+    "mongodb": "^6.0.0"
+  }
+}
