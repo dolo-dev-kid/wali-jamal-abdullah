@@ -20,7 +20,24 @@ let settings={headline:'Wali Jamal Abdullah — Legacy & Booking',bio:'',prices:
 function publicServices(){return SERVICES.map(t=>({...t,price:settings.prices[t.id]!=null?settings.prices[t.id]:null,placeholder:settings.prices[t.id]==null}))}
 function hashPin(pin,salt){return crypto.scryptSync(String(pin),salt,64).toString('hex')}
 async function initDb(){ if(!process.env.MONGODB_URI) return; try{ const {MongoClient}=require('mongodb'); const c=new MongoClient(process.env.MONGODB_URI); await c.connect(); db=c.db(process.env.MONGO_DB_NAME||undefined); const a=await db.collection('settings').findOne({_id:'admin'}); if(a) adminPinHash=a; const m=await db.collection('settings').findOne({_id:'main'}); if(m) settings={...settings,...m,_id:undefined}; console.log('MongoDB connected, db = '+(process.env.MONGO_DB_NAME||db.databaseName)); }catch(e){console.error('MongoDB failed, using memory:',e.message)} }
-function pinState(pin){ if(adminPinHash){ const h=hashPin(pin,adminPinHash.salt); return crypto.timingSafeEqual(Buffer.from(h),Buffer.from(adminPinHash.hash))?'ok':'wrong'; } if(!process.env.ADMIN_PIN) return 'unconfigured'; return pin===process.env.ADMIN_PIN?'starter':'wrong'; }
+// Starter-PIN precedence with a version flag: ADMIN_PIN (starter, e.g. set in
+// Render env) is accepted ONLY while no saved PIN hash exists for the current
+// ADMIN_PIN_VERSION. A stale/legacy hash (lower or missing pinVersion) does not
+// block the starter, so first sign-in always reaches the forced change-PIN
+// flow. Once the owner exchanges it, the new hash is saved stamped with
+// ADMIN_PIN_VERSION and the starter stops working. To reset later, bump
+// ADMIN_PIN_VERSION in Render env — never leave the starter permanently valid.
+function starterPinVersion(){ const v=parseInt(process.env.ADMIN_PIN_VERSION||'1',10); return Number.isFinite(v)&&v>0?v:1; }
+function pinState(pin){
+  const savedVersion=adminPinHash?Number(adminPinHash.pinVersion||0):0;
+  if(adminPinHash && savedVersion>=starterPinVersion()){
+    if(!adminPinHash.salt||!adminPinHash.hash) return 'wrong';
+    const h=Buffer.from(hashPin(pin,adminPinHash.salt)); const saved=Buffer.from(String(adminPinHash.hash));
+    return h.length===saved.length && crypto.timingSafeEqual(h,saved)?'ok':'wrong';
+  }
+  if(!process.env.ADMIN_PIN) return 'unconfigured';
+  return pin===process.env.ADMIN_PIN?'starter':'wrong';
+}
 async function saveBooking(b){ if(db) await db.collection('bookings').insertOne(b); else bookings.unshift(b); }
 async function listBookings(){ if(db) return db.collection('bookings').find({}).sort({createdAt:-1}).limit(200).toArray(); return bookings; }
 
@@ -75,11 +92,12 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname === '/api/admin/change-pin' && req.method === 'POST') {
     const b = await readBody(req);
-    if (clean(b.username,40)!=='Dolo45' || pinState(clean(b.currentPin,40))==='wrong') return send(res,401,{error:'Wrong PIN. Please try again.'});
-    if (pinState(clean(b.currentPin,40))==='unconfigured') return send(res,503,{error:'Admin PIN not configured on the server yet.'});
+    const st=pinState(clean(b.currentPin,40));
+    if (clean(b.username,40)!=='Dolo45' || st==='wrong') return send(res,401,{error:'Wrong PIN. Please try again.'});
+    if (st==='unconfigured') return send(res,503,{error:'Admin PIN not configured on the server yet.'});
     const np=clean(b.newPin,40); if(!/^\d{4,12}$/.test(np) || np===clean(b.currentPin,40)) return send(res,400,{error:'Choose a new PIN with 4 to 12 numbers, different from the starter PIN.'});
     if(!db) return send(res,503,{error:'Database not connected yet, so the new PIN cannot be saved.'});
-    const salt=crypto.randomBytes(16).toString('hex'); adminPinHash={_id:'admin',salt,hash:hashPin(np,salt)};
+    const salt=crypto.randomBytes(16).toString('hex'); adminPinHash={_id:'admin',salt,hash:hashPin(np,salt),pinVersion:starterPinVersion(),updatedAt:new Date().toISOString()};
     await db.collection('settings').updateOne({_id:'admin'},{$set:adminPinHash},{upsert:true});
     return send(res,200,{ok:true,message:'PIN saved. Use your new PIN from now on.'});
   }
@@ -119,4 +137,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) initDb().then(()=>server.listen(PORT, () => console.log('wali-jamal-legacy on ' + PORT)));
+server._test={pinState,hashPin,setAdminPinHash:(v)=>{adminPinHash=v;}};
 module.exports = server;
