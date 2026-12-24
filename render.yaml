@@ -13,3 +13,5 @@ services:
         sync: false
       - key: MONGO_DB_NAME
         value: wali_jamal_abdullah
+      - key: PAYMENT_LINK
+        sync: false

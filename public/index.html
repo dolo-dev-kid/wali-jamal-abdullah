@@ -88,7 +88,7 @@ footer{text-align:center;color:var(--mut);padding:30px 18px;font-size:14px}
 <p>“Wali is an actor's actor.” — Janis Burley Wilson, August Wilson Center</p></div></section>
 
 <section id="booking"><div class="card"><h2>Book Wali Jamal</h2>
-<p>Booking inquiries for the one-man show <em>How I Learned What I Learned</em>, <em>Satchmo at the Waldorf</em>, acting/playwriting workshops, school and college residencies, history programs (Martin Delany / History's Flipside), and appearances. <strong>Rates on request</strong> — tell us about your venue and date and we'll reply by email.</p>
+<div id="services" class="note"></div><p>Booking inquiries for the one-man show <em>How I Learned What I Learned</em>, <em>Satchmo at the Waldorf</em>, acting/playwriting workshops, school and college residencies, history programs (Martin Delany / History's Flipside), and appearances. <strong>Rates on request</strong> — tell us about your venue and date and we'll reply by email.</p>
 <form id="bookForm">
 <label>Your name *</label><input name="name" required>
 <label>Organization / venue</label><input name="org">
@@ -106,7 +106,7 @@ footer{text-align:center;color:var(--mut);padding:30px 18px;font-size:14px}
 <div class="card"><h2>Admin</h2><p class="note">Team only — view booking inquiries.</p>
 <label>Username</label><input id="admUser" autocomplete="off">
 <label>PIN</label><input id="admPin" type="password">
-<button class="btn" onclick="admin()">View inquiries</button><label>New PIN (first sign-in: choose your own)</label><input id="admNewPin" type="password" inputmode="numeric"><button class="btn" onclick="changePin()">Save my PIN</button><div id="admOut"></div></div>
+<button class="btn" onclick="admin()">View inquiries</button><label>New PIN (first sign-in: choose your own)</label><input id="admNewPin" type="password" inputmode="numeric"><button class="btn" onclick="changePin()">Save my PIN</button><div id="admOut"></div><h3>Rates (blank = contact for pricing)</h3><div id="admPrices"></div><button class="btn" onclick="saveSettings()">Save rates</button></div>
 </section>
 
 <section id="payment"><div class="card"><h2>💳 Payment Options — Deposit</h2>
@@ -141,6 +141,7 @@ footer{text-align:center;color:var(--mut);padding:30px 18px;font-size:14px}
 <a href="https://www.everforward1.com/wali-jamal-actor" target="_blank" rel="noopener">Wali's own site — Ever Forward Productions</a><br>
 Instagram: <a href="https://www.instagram.com/gator1on1/" target="_blank" rel="noopener">@gator1on1</a>
 </p></div></section>
+<div class="card"><h2>Booking agent</h2><label>Ask about booking, rates or deposit</label><input id="chatMsg" placeholder="How much to book the one-man show?"><button class="btn" onclick="chat()">Ask</button><p id="chatOut" class="note"></p></div>
 </main>
 <footer>Wali Jamal Abdullah · Legendary Legacy · Videos stream from their original platforms; all rights belong to their creators.</footer>
 <script>
@@ -180,6 +181,9 @@ document.getElementById('depForm').addEventListener('submit',async e=>{e.prevent
  try{const r=await fetch('/api/deposit-intent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
  const j=await r.json();m.textContent=r.ok?('✅ '+j.message):('⚠️ '+(j.error||'Something went wrong'));if(r.ok)e.target.reset();}
  catch{m.textContent='⚠️ Network error — please try again.'}});
+fetch('/api/services').then(r=>r.json()).then(j=>{document.getElementById('services').innerHTML=j.services.map(t=>'<p><strong>'+t.label+'</strong> — '+(t.price!=null?'$'+t.price:'Contact for pricing')+'</p>').join('');document.getElementById('admPrices').innerHTML=j.services.map(t=>'<label>'+t.label+' $</label><input id="price-'+t.id+'" type="number" value="'+(t.price!=null?t.price:'')+'">').join('')});
+async function chat(){const r=await fetch('/api/agent/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:document.getElementById('chatMsg').value})});const j=await r.json();document.getElementById('chatOut').textContent=j.reply||j.error}
+async function saveSettings(){const prices={};document.querySelectorAll('[id^="price-"]').forEach(i=>prices[i.id.slice(6)]=i.value===''?null:Number(i.value));const r=await fetch('/api/admin/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:document.getElementById('admUser').value,pin:document.getElementById('admPin').value,prices})});const j=await r.json();document.getElementById('admOut').innerHTML='<p class="note">'+(r.ok?'✅ Rates saved':'⚠️ '+(j.error||'Save failed'))+'</p>'}
 async function changePin(){const out=document.getElementById('admOut');const r=await fetch('/api/admin/change-pin',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:document.getElementById('admUser').value,currentPin:document.getElementById('admPin').value,newPin:document.getElementById('admNewPin').value})});const j=await r.json();out.innerHTML='<p class="note">'+(r.ok?'✅ '+j.message:'⚠️ '+(j.error||'Could not save PIN'))+'</p>';if(r.ok)document.getElementById('admPin').value=document.getElementById('admNewPin').value;}
 async function admin(){const out=document.getElementById('admOut');
  const r=await fetch('/api/admin/bookings',{method:'POST',headers:{'Content-Type':'application/json'},

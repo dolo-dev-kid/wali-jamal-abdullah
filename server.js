@@ -9,8 +9,17 @@ const crypto = require('crypto');
 const PORT = process.env.PORT || 3000;
 const bookings = [];
 let db=null, adminPinHash=null;
+const SERVICES=[
+ {id:'one-man-show',label:'How I Learned What I Learned (one-man show)',price:null,placeholder:true},
+ {id:'satchmo',label:'Satchmo at the Waldorf',price:null,placeholder:true},
+ {id:'workshop',label:'Acting / playwriting workshop',price:null,placeholder:true},
+ {id:'residency',label:'College / school residency',price:null,placeholder:true},
+ {id:'history',label:'History program (Martin Delany)',price:null,placeholder:true},
+ {id:'appearance',label:'Appearance / speaking',price:null,placeholder:true}];
+let settings={headline:'Wali Jamal Abdullah — Legacy & Booking',bio:'',prices:{}};
+function publicServices(){return SERVICES.map(t=>({...t,price:settings.prices[t.id]!=null?settings.prices[t.id]:null,placeholder:settings.prices[t.id]==null}))}
 function hashPin(pin,salt){return crypto.scryptSync(String(pin),salt,64).toString('hex')}
-async function initDb(){ if(!process.env.MONGODB_URI) return; try{ const {MongoClient}=require('mongodb'); const c=new MongoClient(process.env.MONGODB_URI); await c.connect(); db=c.db(process.env.MONGO_DB_NAME||undefined); const a=await db.collection('settings').findOne({_id:'admin'}); if(a) adminPinHash=a; console.log('MongoDB connected, db = '+(process.env.MONGO_DB_NAME||db.databaseName)); }catch(e){console.error('MongoDB failed, using memory:',e.message)} }
+async function initDb(){ if(!process.env.MONGODB_URI) return; try{ const {MongoClient}=require('mongodb'); const c=new MongoClient(process.env.MONGODB_URI); await c.connect(); db=c.db(process.env.MONGO_DB_NAME||undefined); const a=await db.collection('settings').findOne({_id:'admin'}); if(a) adminPinHash=a; const m=await db.collection('settings').findOne({_id:'main'}); if(m) settings={...settings,...m,_id:undefined}; console.log('MongoDB connected, db = '+(process.env.MONGO_DB_NAME||db.databaseName)); }catch(e){console.error('MongoDB failed, using memory:',e.message)} }
 function pinState(pin){ if(adminPinHash){ const h=hashPin(pin,adminPinHash.salt); return crypto.timingSafeEqual(Buffer.from(h),Buffer.from(adminPinHash.hash))?'ok':'wrong'; } if(!process.env.ADMIN_PIN) return 'unconfigured'; return pin===process.env.ADMIN_PIN?'starter':'wrong'; }
 async function saveBooking(b){ if(db) await db.collection('bookings').insertOne(b); else bookings.unshift(b); }
 async function listBookings(){ if(db) return db.collection('bookings').find({}).sort({createdAt:-1}).limit(200).toArray(); return bookings; }
@@ -74,6 +83,22 @@ const server = http.createServer(async (req, res) => {
     await db.collection('settings').updateOne({_id:'admin'},{$set:adminPinHash},{upsert:true});
     return send(res,200,{ok:true,message:'PIN saved. Use your new PIN from now on.'});
   }
+  if (url.pathname === '/api/services' && req.method==='GET') return send(res,200,{services:publicServices(),settings:{headline:settings.headline,bio:settings.bio},paymentConfigured:!!process.env.PAYMENT_LINK});
+  if (url.pathname === '/api/agent/chat' && req.method==='POST') { const b=await readBody(req); const msg=clean(b.message,500).toLowerCase(); const types=publicServices().map(t=>t.label+': '+(t.price!=null?'$'+t.price:'contact for pricing')).join(' • ');
+    let reply='I am the Wali Jamal booking agent. Ask about booking the one-man show, Satchmo, workshops, residencies or appearances, or use the Booking tab.';
+    if(/price|cost|how much|rate/.test(msg)) reply='Rates — '+types+'. Final pricing confirmed with Wesley / Wali.';
+    else if(/book|show|workshop|residency|event|appearance/.test(msg)) reply='Use the Booking tab, pick a service, and send the form. Date, venue and price are confirmed by email.';
+    else if(/pay|deposit/.test(msg)) reply=process.env.PAYMENT_LINK?('Payment link: '+process.env.PAYMENT_LINK):'Deposit amount and payment method are confirmed by email before any money moves.';
+    return send(res,200,{reply}); }
+  if (url.pathname === '/api/admin/settings' && req.method==='POST') { const b=await readBody(req); const st=pinState(clean(b.pin,40));
+    if(clean(b.username,40)!=='Dolo45'||st==='wrong') return send(res,401,{error:'Wrong PIN. Please try again.'});
+    if(st==='unconfigured') return send(res,503,{error:'Admin PIN not configured on the server yet.'});
+    if(st==='starter') return send(res,403,{error:'Choose your own PIN first.',code:'PIN_CHANGE_REQUIRED',mustChangePin:true});
+    if(b.action==='get') return send(res,200,{settings,services:publicServices()});
+    if(b.headline!=null) settings.headline=clean(b.headline,200); if(b.bio!=null) settings.bio=clean(b.bio,2000);
+    if(b.prices&&typeof b.prices==='object') for(const t of SERVICES){ if(b.prices[t.id]===null||b.prices[t.id]==='') delete settings.prices[t.id]; else if(b.prices[t.id]!=null) settings.prices[t.id]=Number(b.prices[t.id]); }
+    if(db) await db.collection('settings').updateOne({_id:'main'},{$set:settings},{upsert:true});
+    return send(res,200,{ok:true,settings,services:publicServices()}); }
   if (url.pathname === '/api/admin/bookings' && req.method === 'POST') {
     const b = await readBody(req); const st=pinState(clean(b.pin,40));
     if (st==='unconfigured') return send(res, 503, { error: 'Admin PIN not configured on the server yet.' });
