@@ -41,6 +41,35 @@ function pinState(pin){
 async function saveBooking(b){ if(db) await db.collection('bookings').insertOne(b); else bookings.unshift(b); }
 async function listBookings(){ if(db) return db.collection('bookings').find({}).sort({createdAt:-1}).limit(200).toArray(); return bookings; }
 
+/* ---- proprietary analytics (Legendary Legacy pattern, 25 Dec 2026) ---- */
+const DEFAULT_REF='DOLO45'; const TRACK_TYPES=['visit','click','signup','booking','order'];
+function cleanTrackRef(v){ const r=String(v||'').trim().toUpperCase().replace(/[^A-Z0-9_-]/g,'').slice(0,24); return r||DEFAULT_REF; }
+const memTrack=[];
+async function recordTrack(type,ref,item,visitor){
+  const e={type:TRACK_TYPES.includes(type)?type:'visit',ref:cleanTrackRef(ref),item:clean(item,120),visitorId:visitor?crypto.createHash('sha256').update(String(visitor)).digest('hex').slice(0,24):'',ts:new Date().toISOString()};
+  if(db){ try{ await db.collection('trackEvents').insertOne({...e}); return e; }catch(err){} }
+  memTrack.unshift(e); if(memTrack.length>20000) memTrack.length=20000; return e;
+}
+async function listTrack(){ if(db){ try{ return await db.collection('trackEvents').find({}).sort({ts:-1}).limit(5000).toArray(); }catch(e){} } return memTrack; }
+async function analyticsPayload(req){
+  const ev=await listTrack(); const bks=await listBookings();
+  const rows={}; const row=r=>rows[r]||(rows[r]={ref:r,visits:0,visitors:new Set(),clicks:0,signups:0,bookings:0,orders:0});
+  let visits=0,clicks=0; const visitors=new Set(); const clickItems={};
+  for(const e of ev){ const r=row(cleanTrackRef(e.ref));
+    if(e.type==='visit'){ visits++; r.visits++; if(e.visitorId){ visitors.add(e.ref+':'+e.visitorId); r.visitors.add(e.visitorId); } }
+    else if(e.type==='click'){ clicks++; r.clicks++; if(e.item) clickItems[e.item]=(clickItems[e.item]||0)+1; }
+    else if(e.type==='signup') r.signups++; else if(e.type==='booking') r.bookings++; else if(e.type==='order') r.orders++; }
+  const byService={};
+  for(const b of bks){ row(cleanTrackRef(b.ref)).bookings++; const k=b.type||'—'; byService[k]=(byService[k]||0)+1; }
+  return { ok:true, app:'wali-jamal-legacy', storage: db?'mongo':'memory',
+    trackedLink:'https://wali-jamal-legacy.onrender.com/?ref='+DEFAULT_REF,
+    totals:{visits,uniqueVisitors:visitors.size,clicks,bookings:bks.length},
+    byRef:Object.values(rows).map(r=>({ref:r.ref,visits:r.visits,visitors:r.visitors.size,clicks:r.clicks,signups:r.signups,bookings:r.bookings,orders:r.orders})).sort((a,z)=>z.bookings-a.bookings||z.visits-a.visits),
+    byService:Object.entries(byService).map(([item,count])=>({item,count})).sort((a,z)=>z.count-a.count),
+    byClickItem:Object.entries(clickItems).map(([item,count])=>({item,count})).sort((a,z)=>z.count-a.count),
+    generatedAt:new Date().toISOString() };
+}
+
 function send(res, code, body, type) {
   res.writeHead(code, { 'Content-Type': type || 'application/json', 'Cache-Control': 'no-store' });
   res.end(typeof body === 'string' ? body : JSON.stringify(body));
@@ -65,6 +94,7 @@ const server = http.createServer(async (req, res) => {
       name: clean(b.name, 120), org: clean(b.org, 160), email: clean(b.email, 160),
       date: clean(b.date, 40), venue: clean(b.venue, 200),
       type: clean(b.type, 80), message: clean(b.message, 2000),
+      ref: cleanTrackRef(b.ref),
       createdAt: new Date().toISOString(), status: 'new'
     };
     if (!booking.name || !booking.email || !booking.type) {
@@ -81,6 +111,7 @@ const server = http.createServer(async (req, res) => {
       name: clean(b.name, 120), org: clean(b.org, 160), email: clean(b.email, 160),
       date: clean(b.date, 40), venue: clean(b.venue, 200),
       type: 'Deposit — ' + clean(b.type, 80), message: clean(b.message, 2000),
+      ref: cleanTrackRef(b.ref),
       createdAt: new Date().toISOString(), status: 'new'
     };
     if (!intent.name || !intent.email || !clean(b.type, 80)) {
@@ -117,6 +148,20 @@ const server = http.createServer(async (req, res) => {
     if(b.prices&&typeof b.prices==='object') for(const t of SERVICES){ if(b.prices[t.id]===null||b.prices[t.id]==='') delete settings.prices[t.id]; else if(b.prices[t.id]!=null) settings.prices[t.id]=Number(b.prices[t.id]); }
     if(db) await db.collection('settings').updateOne({_id:'main'},{$set:settings},{upsert:true});
     return send(res,200,{ok:true,settings,services:publicServices()}); }
+  if (url.pathname === '/api/track' && req.method === 'POST') {
+    const b = await readBody(req);
+    const e = await recordTrack(b.type, b.ref, b.item, b.visitor);
+    return send(res, 200, { ok: true, ref: e.ref, type: e.type });
+  }
+
+  if (url.pathname === '/api/admin/analytics' && req.method === 'POST') {
+    const b = await readBody(req); const st=pinState(clean(b.pin,40));
+    if (st==='unconfigured') return send(res, 503, { error: 'Admin PIN not configured on the server yet.' });
+    if (clean(b.username, 40) !== 'Dolo45' || st==='wrong') return send(res, 401, { error: 'Wrong PIN. Please try again.' });
+    if (st==='starter') return send(res,403,{error:'Choose your own PIN first.',code:'PIN_CHANGE_REQUIRED',mustChangePin:true});
+    return send(res, 200, await analyticsPayload(req));
+  }
+
   if (url.pathname === '/api/admin/bookings' && req.method === 'POST') {
     const b = await readBody(req); const st=pinState(clean(b.pin,40));
     if (st==='unconfigured') return send(res, 503, { error: 'Admin PIN not configured on the server yet.' });
